@@ -41,7 +41,7 @@ public class TelegramBot extends TelegramLongPollingBot {
 
     @Override
     public String getBotUsername() {
-        return "USERNAME_TELEGRAM_DU_BOT";
+        return "ebank_bot";
     }
 
     @Override
@@ -87,14 +87,20 @@ public class TelegramBot extends TelegramLongPollingBot {
             Prompt prompt = new Prompt(userMessage);
 
             sendTypingAction(chatId);
-            String response = agent.chat(prompt);
+            String response = agent.chatFromTelegram(prompt, chatId);
 
             SendMessage reply = new SendMessage();
             reply.setChatId(chatId);
-            reply.setText(response);
+            reply.setText(response != null ? response : "No response available.");
             execute(reply);
         } catch (Exception exception) {
-            throw new RuntimeException(exception);
+            try {
+                SendMessage errorReply = new SendMessage();
+                errorReply.setChatId(chatId);
+                errorReply.setText("Service temporarily unavailable. Please try again.");
+                execute(errorReply);
+            } catch (Exception ignored) {
+            }
         }
     }
 
