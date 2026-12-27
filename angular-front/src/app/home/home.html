@@ -1,0 +1,27 @@
+<div class="container py-4">
+  <div class="card shadow-sm">
+    <div class="card-body">
+      <h3 class="card-title mb-3">E-Bank Credit Platform</h3>
+      @if (auth.authenticated()) {
+        <p class="mb-3">
+          Signed in as <strong>{{ auth.fullName() }}</strong> ({{ auth.username() }})
+        </p>
+        <div class="d-flex gap-2 flex-wrap">
+          @if (auth.hasRole('CLIENT')) {
+            <a class="btn btn-primary" routerLink="/client-credits">Client Credit Space</a>
+          }
+          @if (auth.hasRole('CONSEILLER')) {
+            <a class="btn btn-success" routerLink="/advisor">Advisor Dashboard</a>
+          }
+          <a class="btn btn-outline-secondary" routerLink="/accounts">Accounts</a>
+          <a class="btn btn-outline-secondary" routerLink="/bot">Chatbot</a>
+        </div>
+      } @else {
+        <p class="text-muted mb-3">
+          Sign in with Keycloak to submit credit requests, link Telegram, view notifications, or access the advisor dashboard.
+        </p>
+        <button class="btn btn-primary" (click)="auth.login()">Sign in with Keycloak</button>
+      }
+    </div>
+  </div>
+</div>
