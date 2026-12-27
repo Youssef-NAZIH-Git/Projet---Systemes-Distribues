@@ -1,175 +1,126 @@
-# E-Bank — Parcours de demande de credit (Microservices, Keycloak, Kafka, MCP)
+# E-Bank — Demande de crédit (Microservices, Keycloak, Kafka, MCP)
 
-Application E-Bank basee sur **Java 21, Spring Boot 4.1.1, Spring Cloud 2025.1.3, Spring AI 2.0.1 (MCP), Apache Kafka, Keycloak 26 et Angular 21**.
+Suite du projet E-Bank (Java 21, Spring Boot 4.1.1, Spring Cloud, Spring AI MCP, Kafka, Keycloak 26 et Angular 21) avec un parcours sécurisé de demande de crédit depuis Angular et Telegram.
 
-Ce depot complete l'application E-Bank initiale (tag `part-1-ebank`) avec un parcours securise de demande de credit, deux canaux de depot (Angular et Telegram via MCP), la messagerie asynchrone Kafka, la securite OAuth2/OIDC avec Keycloak, ainsi que deux extensions : **Suivi des demandes via Telegram** et **Journal d'audit**.
+## Captures d'écran — Socle obligatoire
 
-## Schema d'architecture
+### Connexion Keycloak
+![Connexion Keycloak](docs/screenshots/01-keycloak-login.png)
+
+### Dépôt depuis Angular et génération du code Telegram
+![Dépôt Angular et lien Telegram](docs/screenshots/02-client-angular-deposit.png)
+
+### Dépôt depuis Telegram via MCP (récapitulatif + confirmation)
+<img src="docs/screenshots/03-telegram-deposit.jpg" alt="Dépôt Telegram via MCP" width="340" />
+
+### Échange Telegram annulé avant confirmation (aucune demande créée)
+<img src="docs/screenshots/04-telegram-cancelled.jpg" alt="Annulation Telegram avant confirmation" width="340" />
+
+### Tableau de bord conseiller et décision
+![Tableau de bord conseiller](docs/screenshots/05-advisor-dashboard.png)
+
+### Suivi des statuts côté client
+![Statuts côté client](docs/screenshots/06-client-status.png)
+
+### Contrôle d'accès API côté serveur (403 Forbidden)
+![Contrôle d'accès 403](docs/screenshots/07-security-403.png)
+
+### Événements Kafka (avec rejeu du même `eventId`) et notifications sans doublon
+![Rejeu Kafka](docs/screenshots/08-kafka-replay.png)
+
+![Notifications client sans doublon](docs/screenshots/09-client-notifications.png)
+
+## Captures d'écran — Extensions
+
+### Suivi des demandes via Telegram (MCP)
+<img src="docs/screenshots/10-telegram-tracking.jpg" alt="Suivi des demandes via Telegram" width="340" />
+
+### Journal d'audit par référence (consommateur Kafka indépendant)
+![Journal d'audit](docs/screenshots/11-audit-log.png)
+
+---
+
+## Architecture de l'application
+
+- **Deux parcours de dépôt** :
+  - **Angular (`:4200`)** envoie les requêtes avec le token JWT vers la **Gateway (`:9999`)**, qui route dynamiquement via **Eureka (`:8761`)** vers **`credit-service` (`:8059`)**.
+  - **Telegram** passe par **`ebank-bot` (`:8058`)**, qui demande une confirmation explicite puis appelle **`credit-service`** via **MCP** (`/mcp`). Le client lie d'abord son compte Telegram depuis Angular avec un code temporaire (`/link <code>`).
+- **Rôle de Keycloak (`:8080`, realm `ebank`)** : gère la connexion OIDC (PKCE) sur Angular et signe les JWT. Les microservices valident les tokens et appliquent les rôles côté serveur (`CLIENT` pour ses propres demandes/notifications, `CONSEILLER` pour traiter les demandes, voir le tableau de bord et consulter l'audit).
+- **Échanges Kafka (`:9092`)** : après enregistrement en base (`AFTER_COMMIT`), `credit-service` publie sur le topic `credit-events` (clé = référence de la demande, avec un `eventId` unique) à la création (`CREATED`) et à la décision (`DECIDED`).
+  - **`notification-service` (`:8060`)** (`notification-service-group`) lit les événements `DECIDED` et ignore les doublons grâce à `eventId`.
+  - **`audit-service` (`:8061`)** (`audit-service-group`) lit tous les événements de façon indépendante pour garder l'historique par référence.
 
 ```mermaid
 flowchart LR
-    Client["Client (Navigateur)"] -->|"OIDC Login (PKCE)"| Keycloak["Keycloak :8080\nRealm: ebank"]
-    Advisor["Conseiller (Navigateur)"] -->|"OIDC Login (PKCE)"| Keycloak
+    Client["Client (Angular :4200)"] -->|OIDC PKCE| Keycloak["Keycloak :8080\nRealm ebank"]
+    Conseiller["Conseiller (Angular :4200)"] -->|OIDC PKCE| Keycloak
+    Client -->|Bearer JWT| Gateway["API Gateway :9999"]
+    Conseiller -->|Bearer JWT| Gateway
 
-    Client -->|"Angular :4200\nBearer JWT"| Gateway["API Gateway :9999\n(Eureka Dynamic Routes)"]
-    Advisor -->|"Angular :4200\nBearer JWT"| Gateway
-
-    TelegramUser["Client Telegram"] -->|"Chat /link, depot, suivi"| Bot["ebank-bot :8058\nSpring AI + Telegram"]
-    Bot -->|"MCP Streamable HTTP\n/mcp"| Credit["credit-service :8059\nH2 + OAuth2 Resource Server"]
+    Telegram["Client Telegram"] -->|Chat /link, depot, suivi| Bot["ebank-bot :8058"]
+    Bot -->|MCP /mcp| Credit["credit-service :8059"]
 
     Gateway --> Credit
-    Gateway --> Notif["notification-service :8060\nH2 + OAuth2 Resource Server"]
-    Gateway --> Audit["audit-service :8061\nH2 + OAuth2 Resource Server"]
-    Gateway --> Ebank["ebank-service :8057"]
-    Gateway --> Customer["customer-service :8056"]
+    Gateway --> Notif["notification-service :8060"]
+    Gateway --> Audit["audit-service :8061"]
 
-    Credit -.->|"Validation JWKS"| Keycloak
-    Notif -.->|"Validation JWKS"| Keycloak
-    Audit -.->|"Validation JWKS"| Keycloak
+    Credit -.->|JWKS| Keycloak
+    Notif -.->|JWKS| Keycloak
+    Audit -.->|JWKS| Keycloak
 
-    Credit -->|"AFTER_COMMIT\nTopic: credit-events\nKey: reference"| Kafka["Apache Kafka :9092"]
-    Kafka -->|"Group: notification-service-group\n(DECIDED, dedup eventId)"| Notif
-    Kafka -->|"Group: audit-service-group\n(CREATED + DECIDED)"| Audit
-
-    Eureka["discovery-service :8761"] --- Gateway
-    Eureka --- Credit
-    Eureka --- Notif
-    Eureka --- Audit
-    Eureka --- Bot
+    Credit -->|AFTER_COMMIT\ncredit-events / key=ref| Kafka["Kafka :9092"]
+    Kafka -->|notification-service-group| Notif
+    Kafka -->|audit-service-group| Audit
 ```
 
-## Services et ports
+## Comptes de démonstration
 
-| Service | Port | Role |
+Le realm `ebank` est importé automatiquement par Docker (`keycloak/ebank-realm.json`) :
+
+| Utilisateur | Mot de passe | Rôle |
 | --- | --- | --- |
-| `keycloak` (Docker) | `8080` | Serveur d'identite OIDC/OAuth2 (realm `ebank` importe automatiquement) |
-| `broker` (Docker) | `9092` | Broker Apache Kafka (+ Zookeeper) |
-| `discovery-service` | `8761` | Annuaire Eureka |
-| `gateway-service` | `9999` | API Gateway reactive (routage dynamique Eureka + CORS) |
-| `customer-service` | `8056` | Gestion des clients + MCP |
-| `ebank-service` | `8057` | Gestion des comptes bancaires + MCP |
-| `ebank-bot` | `8058` | Chatbot Telegram / Discord / Web (Spring AI + client MCP) |
-| `credit-service` | `8059` | Demandes de credit, tableau de bord conseiller, lien Telegram, serveur MCP, producteur Kafka |
-| `notification-service` | `8060` | Consommateur Kafka (decisions), deduplication par `eventId`, API notifications client |
-| `audit-service` | `8061` | Extension Journal d'audit : consommateur Kafka independant, historique complet par reference |
-| `angular-front` | `4200` | Interface client et conseiller avec connexion Keycloak OIDC |
+| `client1` | `1234` | `CLIENT` |
+| `client2` | `1234` | `CLIENT` |
+| `conseiller1` | `1234` | `CONSEILLER` |
+| `admin` | `admin` | Admin Keycloak (`http://localhost:8080`) |
 
-## Comptes de demonstration (Keycloak)
+## Lancement
 
-Le realm `ebank` est charge automatiquement par Docker depuis `keycloak/ebank-realm.json` :
-
-| Utilisateur | Mot de passe | Role | Usage |
-| --- | --- | --- | --- |
-| `client1` | `1234` | `CLIENT` | Deposer des demandes (Angular + Telegram), consulter ses demandes et notifications |
-| `client2` | `1234` | `CLIENT` | Tester le refus d'acces `403` sur les demandes de `client1` |
-| `conseiller1` | `1234` | `CONSEILLER` | Traiter les demandes, consulter le tableau de bord et le journal d'audit |
-| `admin` | `admin` | Admin Keycloak | Console Keycloak sur `http://localhost:8080` |
+1. Démarrer Kafka et Keycloak :
+   ```bash
+   docker compose up -d
+   ```
+2. Lancer `discovery-service` (`8761`).
+3. Lancer `customer-service` (`8056`), `ebank-service` (`8057`), `credit-service` (`8059`), `notification-service` (`8060`) et `audit-service` (`8061`).
+4. Lancer `gateway-service` (`9999`) et `ebank-bot` (`8058`, avec `OPENAI_API_KEY`, `TELEGRAM_API_KEY`, `DISCORD_API_KEY`).
+5. Lancer le front Angular (`http://localhost:4200`) :
+   ```bash
+   cd angular-front
+   npm install
+   npm start
+   ```
 
 ## Configuration Kafka
 
-- **Bootstrap server** : `localhost:9092` (surchargeable via `KAFKA_BOOTSTRAP_SERVERS`)
-- **Topic** : `credit-events`
-- **Cle Kafka** : reference de la demande (ex. `CRD-A1B2C3D4`)
-- **Publication** : declenchee uniquement apres commit en base (`@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)`)
-- **Format JSON** :
-  - `eventId` (UUID unique utilise pour l'idempotence)
-  - `eventType` (`CREATED` ou `DECIDED`)
-  - `reference`, `clientId`, `clientName`, `amount`, `durationMonths`, `status`, `channel`, `decisionReason`, `decidedBy`, `occurredAt`
-- **Groupes de consommateurs** :
-  - `notification-service-group` (`auto-offset-reset=earliest`) : consomme `DECIDED` et cree une notification unique par `eventId`.
-  - `audit-service-group` (`auto-offset-reset=earliest`) : consomme `CREATED` et `DECIDED` de maniere independante.
+- Broker : `localhost:9092` (`docker-compose.yml`)
+- Topic : `credit-events` (clé = référence, ex. `CRD-82720F29`)
+- Groupes : `notification-service-group` et `audit-service-group` (`auto-offset-reset=earliest`)
 
-### Commandes utiles Kafka
-
+Lire les événements :
 ```bash
 docker exec -it broker kafka-console-consumer --bootstrap-server broker:9092 --topic credit-events --from-beginning --property print.key=true
 ```
 
-Rejouer un evenement existant (copier une ligne JSON depuis le consumer ci-dessus) :
-
+Rejouer un événement (ligne `CLE<TAB>JSON`) :
 ```bash
-docker exec -i broker kafka-console-producer --bootstrap-server broker:9092 --topic credit-events --property parse.key=true --property key.separator=:
+docker exec -i broker kafka-console-producer --bootstrap-server broker:9092 --topic credit-events --property parse.key=true
 ```
 
-Exemple d'entree a coller (`CLE:JSON`) :
+## Scénarios à tester
 
-```text
-CRD-A1B2C3D4:{"eventId":"...","eventType":"DECIDED","reference":"CRD-A1B2C3D4",...}
-```
-
-## Etapes de lancement
-
-### 1. Demarrer Kafka et Keycloak
-
-```bash
-docker compose up -d
-```
-
-Verifier que Keycloak est pret sur `http://localhost:8080/realms/ebank/.well-known/openid-configuration`.
-
-### 2. Demarrer les microservices dans l'ordre
-
-1. `discovery-service` (`8761`) — attendre que `http://localhost:8761` soit disponible.
-2. `customer-service` (`8056`), `ebank-service` (`8057`), `credit-service` (`8059`), `notification-service` (`8060`), `audit-service` (`8061`).
-3. `gateway-service` (`9999`).
-4. `ebank-bot` (`8058`) avec les variables d'environnement `OPENAI_API_KEY`, `TELEGRAM_API_KEY` et `DISCORD_API_KEY`.
-
-### 3. Demarrer le frontend Angular
-
-```bash
-cd angular-front
-npm install
-npm start
-```
-
-Ouvrir `http://localhost:4200`.
-
-## Scenarios a tester
-
-### 1. Depot double canal (Angular + Telegram)
-1. Se connecter sur Angular avec `client1` / `1234`.
-2. Dans **My Credits**, saisir un montant et une duree, confirmer le depot et noter la reference retournee (`CRD-...`).
-3. Cliquer sur **Generate Link Code** puis envoyer `/link <CODE>` au bot Telegram.
-4. Sur Telegram, demander un credit avec un montant et une duree ; verifier le recapitulatif, confirmer explicitement et noter la deuxieme reference.
-5. Rafraichir **My Credits** dans Angular : les deux demandes (`ANGULAR` et `TELEGRAM`) apparaissent avec le statut `EN_ATTENTE`.
-
-### 2. Interruption Telegram avant confirmation
-1. Demarrer une demande de credit sur Telegram, fournir montant et duree.
-2. Ne pas confirmer (ou repondre « Non / Annuler »).
-3. Verifier dans Angular qu'aucune nouvelle demande n'a ete creee.
-
-### 3. Traitement conseiller et tableau de bord
-1. Se deconnecter puis se connecter avec `conseiller1` / `1234`.
-2. Ouvrir **Advisor Dashboard** : verifier les deux demandes (`ANGULAR` et `TELEGRAM`) et les compteurs (filtre de periode inclus).
-3. Accepter ou refuser la demande issue de Telegram en renseignant un motif.
-4. Verifier la mise a jour immediate des compteurs, du delai moyen, et la conservation definitive de la decision.
-5. Se reconnecter avec `client1` : verifier le nouveau statut dans **My Credits** et la notification recue dans **My Notifications**.
-
-### 4. Controle d'acces cote serveur (403 Forbidden)
-Recuperer les tokens JWT `client1` et `client2` :
-
-```bash
-TOKEN_C1=$(curl -s -X POST http://localhost:8080/realms/ebank/protocol/openid-connect/token -d "grant_type=password&client_id=ebank-angular&username=client1&password=1234" | jq -r .access_token)
-TOKEN_C2=$(curl -s -X POST http://localhost:8080/realms/ebank/protocol/openid-connect/token -d "grant_type=password&client_id=ebank-angular&username=client2&password=1234" | jq -r .access_token)
-```
-
-- `client2` tente de lire la demande de `client1` -> **403 Forbidden** :
-  ```bash
-  curl -i -H "Authorization: Bearer $TOKEN_C2" http://localhost:9999/CREDIT-SERVICE/api/credits/<REFERENCE_CLIENT1>
-  ```
-- `client1` tente d'acceder au tableau de bord ou de decider -> **403 Forbidden** :
-  ```bash
-  curl -i -H "Authorization: Bearer $TOKEN_C1" http://localhost:9999/CREDIT-SERVICE/api/credits/dashboard
-  curl -i -X POST -H "Authorization: Bearer $TOKEN_C1" -H "Content-Type: application/json" -d '{"decision":"ACCEPTEE","reason":"test"}' http://localhost:9999/CREDIT-SERVICE/api/credits/<REFERENCE>/decision
-  ```
-
-### 5. Resilience Kafka et idempotence des notifications
-1. Arreter `notification-service`.
-2. En tant que `conseiller1`, traiter une demande `EN_ATTENTE`.
-3. Redemarrer `notification-service` : le consommateur rattrape l'evenement et la notification apparait dans l'espace de `client1`.
-4. Rejouer exactement le meme evenement JSON (meme `eventId`) dans le topic `credit-events` via `kafka-console-producer`.
-5. Verifier qu'aucun doublon n'apparait dans les notifications de `client1`.
-
-### 6. Extensions
-- **Suivi des demandes via Telegram** : demander au bot Telegram *« Quel est le statut de mes demandes de credit ? »* ou *« Statut de CRD-XXXX »*. Le bot appelle l'outil MCP et retourne uniquement les demandes du client lie, avec statut et motif.
-- **Journal d'audit** : dans **Advisor Dashboard**, cliquer sur **History** sur une demande (ou rechercher par reference dans **Audit Log**) pour consulter l'historique complet `CREATED` -> `DECIDED` consomme independamment depuis Kafka.
+1. **Double canal** : se connecter avec `client1`, déposer une demande sur Angular, lier Telegram avec `/link <code>`, puis déposer une deuxième demande sur Telegram après confirmation. Vérifier les deux demandes dans Angular.
+2. **Annulation Telegram** : lancer une demande sur Telegram et répondre `annuler` au récapitulatif. Vérifier qu'aucune demande n'est créée.
+3. **Décision et tableau de bord** : se connecter avec `conseiller1`, traiter la demande Telegram avec un motif, puis vérifier la mise à jour du tableau de bord (compteurs + délai moyen + filtre période) et du statut côté `client1`.
+4. **Sécurité (`403`)** : vérifier que `client2` ne peut pas consulter une demande de `client1` et que `client1` ne peut pas accéder au tableau de bord ni prendre de décision.
+5. **Résilience et idempotence Kafka** : arrêter `notification-service`, traiter une demande, le redémarrer pour vérifier la réception, puis rejouer le même événement dans `credit-events` et vérifier l'absence de doublon.
+6. **Extensions** : demander le statut des demandes directement sur Telegram, et consulter l'historique `CREATED` / `DECIDED` par référence dans le journal d'audit côté conseiller.
