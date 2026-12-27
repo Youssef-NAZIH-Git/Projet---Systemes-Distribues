@@ -5,6 +5,7 @@ import ma.enset.notificationservice.events.CreditEvent;
 import ma.enset.notificationservice.repository.CreditNotificationRepository;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
@@ -59,7 +60,7 @@ public class NotificationService {
         CreditNotification notification = repository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Notification not found"));
         if (!notification.getClientId().equals(clientId)) {
-            throw new IllegalStateException("Access denied");
+            throw new AccessDeniedException("Access denied");
         }
         notification.setReadFlag(true);
         return repository.save(notification);

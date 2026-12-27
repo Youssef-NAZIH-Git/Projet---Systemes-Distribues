@@ -2,6 +2,7 @@ package ma.enset.auditservice.controller;
 
 import ma.enset.auditservice.entities.AuditEntry;
 import ma.enset.auditservice.service.AuditService;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -11,6 +12,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/audit")
+@PreAuthorize("hasRole('CONSEILLER')")
 public class AuditController {
     private final AuditService service;
 
